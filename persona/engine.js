@@ -89,9 +89,11 @@ function setStatus(msg, isError = false) {
 // Neutral tone mapping keeps picked colours close to what the colour inputs show; the RoomEnvironment
 // (generated, no download) gives image-based light + reflections for skin, eyes and hair; one soft shadow.
 const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: params.has('shot') });
-renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
+renderer.setPixelRatio(1);
 renderer.setSize(innerWidth, innerHeight);
-renderer.toneMapping = THREE.NeutralToneMapping;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 document.body.prepend(renderer.domElement);
@@ -99,22 +101,83 @@ const scene = new THREE.Scene(); scene.background = new THREE.Color(0xc1ced0);
 {
   const pmrem = new THREE.PMREMGenerator(renderer);
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environmentIntensity = 0.55;
+  scene.environmentIntensity = 0.85;
   pmrem.dispose();
 }
 const cam = new THREE.PerspectiveCamera(35, innerWidth / innerHeight, 0.05, 50); cam.position.set(0, 1.1, 4);
 const ctl = new OrbitControls(cam, renderer.domElement); ctl.target.set(0, 0.9, 0);
-scene.add(new THREE.HemisphereLight(0xffffff, 0x444455, 0.9));
-const key = new THREE.DirectionalLight(0xfff4e8, 2.2); key.position.set(2, 3.2, 3);
+const ambient = new THREE.HemisphereLight(0xfff8f1, 0x75818b, 0.65); scene.add(ambient);
+const key = new THREE.DirectionalLight(0xfff4ea, 2.5); key.position.set(2.6, 3.6, 4);
 key.castShadow = true;
 key.shadow.mapSize.set(1024, 1024);
 Object.assign(key.shadow.camera, { left: -1.2, right: 1.2, top: 2.6, bottom: -0.2, near: 0.5, far: 10 });
-key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02; key.shadow.radius = 4;
+key.shadow.bias = -0.00015; key.shadow.normalBias = 0.012; key.shadow.radius = 3;
 scene.add(key);
-const rim = new THREE.DirectionalLight(0xdde6ff, 0.8); rim.position.set(-2.5, 2.5, -2.5); scene.add(rim);
+const rim = new THREE.DirectionalLight(0xe4edff, 1.35); rim.position.set(-2.5, 2.8, -2.5); scene.add(rim);
+const fill = new THREE.DirectionalLight(0xe4efff, 0.85); fill.position.set(-3, 1.9, 3); scene.add(fill);
 const podium = new THREE.Mesh(new THREE.CylinderGeometry(0.82,0.92,0.07,64), new THREE.MeshStandardMaterial({color:0xaebec1, roughness:0.72})); podium.position.y=-0.036; podium.receiveShadow=true; scene.add(podium);
 const ground = new THREE.Mesh(new THREE.PlaneGeometry(6, 6), new THREE.ShadowMaterial({ opacity: 0.28 }));
 ground.rotation.x = -Math.PI / 2; ground.position.y = 0.001; ground.receiveShadow = true; scene.add(ground);
+
+// ---- Persona studio rendering presets ----
+const qualities = {
+  mobile: {ratio: 1, maxPixels: 1280*720, shadow: 1024, anisotropy: 2},
+  high: {ratio: 1.75, maxPixels: 1920*1080, shadow: 2048, anisotropy: 8},
+  ultra: {ratio: 3, maxPixels: 3840*2160, shadow: 4096, anisotropy: 16}
+};
+let quality = 'high';
+const gpu = renderer.getContext();
+const maxBufferSide = Math.min(renderer.capabilities.maxTextureSize, gpu.getParameter(gpu.MAX_RENDERBUFFER_SIZE), ...gpu.getParameter(gpu.MAX_VIEWPORT_DIMS));
+function resizeStudio() {
+  const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight), q = qualities[quality];
+  const ratio = Math.min(q.ratio, Math.sqrt(q.maxPixels/(width*height)), maxBufferSide/Math.max(width,height));
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(width,height);
+  cam.aspect = width/height; cam.updateProjectionMatrix();
+}
+function setTextureQuality(material) {
+  const level = Math.min(qualities[quality].anisotropy, renderer.capabilities.getMaxAnisotropy());
+  for(const k of ['map','normalMap','roughnessMap','metalnessMap','aoMap','bumpMap','alphaMap','specularMap']) {
+    const tex=material?.[k]; if(tex?.isTexture && tex.anisotropy!==level){tex.anisotropy=level;tex.needsUpdate=true;}
+  }
+}
+function shadowQuality(size) {
+  const side=Math.min(size, renderer.capabilities.maxTextureSize, maxBufferSide);
+  if(key.shadow.mapSize.x!==side){key.shadow.map?.dispose();key.shadow.map=null;key.shadow.mapSize.set(side,side);}
+  key.shadow.needsUpdate=true;
+}
+function applyQuality(mode) {
+  if(!qualities[mode])return;
+  quality=mode; shadowQuality(qualities[mode].shadow);
+  scene.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))setTextureQuality(m)});
+  resizeStudio();
+  return window.__renderInfo();
+}
+window.__renderInfo=()=>{const n=renderer.getDrawingBufferSize(new THREE.Vector2());return {width:n.x,height:n.y,quality,maxBufferSide}};
+window.__quality=applyQuality;
+window.__studioLight=(mode)=>{
+  const p={
+    natural:[0xc1ced0,0xfff4ea,2.5,0xe4efff,.85,1.35,.85,1.08],
+    portrait:[0x9997a1,0xffe3c8,2.8,0xc4d5ff,.65,1.75,.75,1.05],
+    daylight:[0xd7e1eb,0xf5faff,2.7,0xffffff,1.0,.75,1.0,1.03]
+  }[mode];if(!p)return;
+  scene.background.setHex(p[0]);key.color.setHex(p[1]);key.intensity=p[2];fill.color.setHex(p[3]);fill.intensity=p[4];rim.intensity=p[5];scene.environmentIntensity=p[6];renderer.toneMappingExposure=p[7];
+};
+window.__capture4K=(orientation='portrait')=>{
+  const width=orientation==='landscape'?3840:2160,height=orientation==='landscape'?2160:3840;
+  if(maxBufferSide<Math.max(width,height))throw new Error('Este dispositivo não suporta renderização 4K.');
+  const originalQuality=quality;
+  try {
+    quality='ultra';shadowQuality(4096);
+    scene.traverse(o=>{if(o.isMesh)for(const m of [].concat(o.material))setTextureQuality(m)});
+    renderer.setPixelRatio(1);renderer.setSize(width,height,false);
+    cam.aspect=width/height;cam.updateProjectionMatrix();renderer.render(scene,cam);
+    if(renderer.domElement.width!==width||renderer.domElement.height!==height||gpu.drawingBufferWidth!==width||gpu.drawingBufferHeight!==height)throw new Error('O dispositivo não conseguiu gerar a resolução solicitada.');
+    const png=renderer.domElement.toDataURL('image/png');if(!png.startsWith('data:image/png'))throw new Error('Não foi possível gerar o PNG.');
+    return png;
+  }finally{applyQuality(originalQuality);renderer.render(scene,cam);}
+};
+applyQuality(innerWidth<700?'mobile':'high');
 
 // ---- state ----
 // Default tints == DEFAULTS in blender/build_base.py (also stored as glTF material extras tint.default).
@@ -203,6 +266,7 @@ function setupMaterials(root) {
     o.castShadow = true; o.receiveShadow = true;
     for (const m of [].concat(o.material)) {
       if (!m) continue;
+      setTextureQuality(m);
       const role = materialRole(m.name);
       if (role === 'hair' || role === 'brows' || role === 'lashes') {
         m.alphaToCoverage = true; m.transparent = false; m.depthWrite = true; m.side = THREE.DoubleSide;
@@ -627,11 +691,7 @@ function initAnimation() {
   };
 }
 
-addEventListener('resize', () => {
-  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
-  renderer.setSize(innerWidth, innerHeight);
-  cam.aspect = innerWidth / innerHeight; cam.updateProjectionMatrix();
-});
+addEventListener('resize', resizeStudio);
 // ---- eye life: gaze target -> head-relative yaw/pitch -> look/blink morphs on every part ----
 // The head's current rotation relative to its rest rotation is undone, so the angles are in the character's
 // rest frame (glTF: faces +Z, its left is +X): yaw > 0 = the character's left, pitch > 0 = up.
